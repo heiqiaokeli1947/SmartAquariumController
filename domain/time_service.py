@@ -10,6 +10,9 @@ from driver.ds3231 import DS3231
 class TimeService:
     NTP_HOST = "ntp.aliyun.com"
     NTP_DELTA = 2208988800
+    # MicroPython(ESP32) 以 2000-01-01 为纪元，而 NTP 换算出的是 1970 纪元的
+    # Unix 秒；交给 time.gmtime 前须扣除这 30 年(946684800 秒)，否则年份偏 +30。
+    MP_EPOCH_OFFSET = 946684800
 
     def __init__(self, ds3231, timezone=8):
         self.ds3231 = ds3231
@@ -64,7 +67,8 @@ class TimeService:
         return self.rtc_valid
 
     def set_utc_seconds(self, seconds):
-        local = time.gmtime(seconds + self.timezone * 3600)
+        local = time.gmtime(seconds - self.MP_EPOCH_OFFSET
+                            + self.timezone * 3600)
         self.set_datetime(local[0], local[1], local[2], local[3], local[4], local[5])
         self.source = "ntp"
         self.last_sync = "%04d-%02d-%02d %02d:%02d:%02d" % local[:6]

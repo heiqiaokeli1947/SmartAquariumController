@@ -16,11 +16,12 @@ MOCK_WATER = True
 
 
 class MockDS3231:
-    """无 DS3231 时用 machine.RTC 顶替，掉电后回落到固定起始时间。"""
+    """无 DS3231 时用 machine.RTC 顶替；掉电后保持无效，等 NTP 校准。"""
 
     def __init__(self, i2c=None):
-        if not DS3231.valid(machine.RTC().datetime()):
-            machine.RTC().datetime((2026, 11, 20, 4, 8, 0, 0, 0))
+        # mock 无备用电池：掉电后 machine.RTC 无效即可，交由 NTP 校准。
+        # 不再注入硬编码的过去日期，避免复位后显示错误日期。
+        pass
 
     def datetime(self, value=None):
         if value is None:

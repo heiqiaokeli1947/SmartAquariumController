@@ -211,6 +211,9 @@ boot.py / main.py
 - NTP 失败保留 DS3231 时间。
 - DS3231 无效时允许手动校时；手动时间可通过设置页写入 RTC。
 - RTC 无效时标记 `time_valid=false`，不伪造日出日落时间。
+- MicroPython ESP32 的 `time.gmtime/localtime/mktime` 以 **2000-01-01** 为纪元；NTP 换算出的 1970 纪元 Unix 秒在交给 `gmtime` 前必须再减 `MP_EPOCH_OFFSET=946684800`，否则年份偏 +30。
+- 时区约定：RTC 保存本地时间；NTP 路径手动加 `timezone*3600` 后用 `gmtime` 转本地写入 RTC，UI/快照直接 `localtime()` 读取，不重复偏移。
+- mock 模式下 `MockDS3231` 不注入硬编码的过去日期；掉电后保持无效并等待 NTP 校准，避免复位后显示错误日期。
 
 ## 8. 数据库
 
@@ -275,11 +278,11 @@ current_page != HOME 且 now - last_local_touch >= home_timeout
 - 喂鱼：时长、确认、取消、倒计时、双泵锁定状态。
 - 水质：TDS、电导率、水温、环境、水位原始/防抖状态、传感器健康。
 - 设置：WiFi、RTC/NTP、断电续行、喂鱼时长、回主页时间、背光。
-- 页面内容超过 270 px 时在页内纵向滚动，横向手势仍由 TileView 处理。
+- 页面内容超过 288 px 时在页内纵向滚动，横向手势仍由 TileView 处理。
 
 ### 10.4 视觉规范（浅色清爽主题，2026-11 重做）
 
-画布 480×320 横屏：顶栏 32 px，TileView 270 px（内容超出时页内纵向滚动），底部提示行约 16 px。
+画布 480×320 横屏：顶栏 32 px，TileView 288 px 铺满至屏幕底（内容超出时页内纵向滚动），不再保留独立底部提示行。
 
 **设计令牌**（`ui/lvgl_app.py` 类常量，单一来源）：
 
@@ -298,12 +301,12 @@ current_page != HOME 且 now - last_local_touch >= home_timeout
 
 **组件规范**：
 
-- **顶栏**：白底卡片 + 底部分隔线，左侧页名（`song_16`），右侧时钟 + WiFi（`montserrat_14`），底部 6 个页指示点（当前页 `C_PRIMARY`，其余 `C_MUTE`）。
+- **顶栏**：白底卡片 + 底部分隔线，左侧页名（`song_16`），中间时钟 + 日期（`montserrat_14`），右侧 WiFi 图标（`lv.SYMBOL.WIFI`）以颜色梯度表示信号强度，告警时显示铃铛图标与数量；不再保留 `WiFi:`/`RTC:OK` 文字和顶部页指示点。
 - **指标卡 `_metric`**：白卡片内标题（`song_16`，`C_MUTE`）+ 大号数值（`song_24`，按指标上色）+ 底部圆角进度条；用于概览与水质页的关键读数。
 - **分区卡 `_section`**：全宽、高度自适应的白卡片，首行分区标题；灯光/设备/喂食/设置页的内容分区。
 - **状态药丸 `_chip`**：圆角背景 + 文字，运行/告警/失效等状态用 `C_OK/C_WARN/C_DANGER` 填充，待机用 `C_CARD_ALT`。
 - **滑块**：轨道 `C_TRACK`，填充与旋钮用通道色或 `C_PRIMARY`，数值右侧显示；4 路 LED 分别用蓝/橙/紫/粉区分。
-- **按钮**：主操作为实色 `C_PRIMARY` 白字，次操作为描边。
+- **按钮**：主操作为实色 `C_PRIMARY` 白字，次操作为描边；`_button` 支持 `font` 参数，概览「立即喂食」为 156×84、`song_20`，喂食中变为 `C_WARN` 并以 1 Hz 明暗闪烁。
 - 可触摸目标不小于 40 px；行高 38～52 px。
 - 字体：中文用内置 `song_16/20/24`，数字/单位用 `montserrat_14`，不加载外部字库。
 
@@ -311,7 +314,9 @@ current_page != HOME 且 now - last_local_touch >= home_timeout
 
 - 滑块仅在松手时提交；文本框聚焦时弹出 480×160 软键盘。
 - 计划与设置草稿不自动提交；离开页面或自动回主页时放弃并提示。
-- 顶栏状态行格式：`HH:MM:SS RTC:OK/-- WiFi:<ip|state> AL:<告警数>`。
+- 顶栏中间显示 `MM-DD HH:MM:SS`，右侧 WiFi 图标颜色：已连接且信号强（rssi ≥ -65）为 `C_OK`，中等（-75 ~ -65）为 `C_WARN`，弱（< -75）为 `C_DANGER`，AP 模式为 `C_INFO`，离线为 `C_MUTE`。
+- 页面指示器改为底部深色浮层：滑动开始显示，滑动结束后 2 秒自动隐藏；激活点为白色，其余为 `C_MUTE`。
+- 全局滚动条仅隐藏不禁止滚动：`_hide_scrollbars` 递归设置 `scrollbar_mode=OFF`，在构建末尾、每秒 tick 和 modal 创建时覆盖，兼容 dropdown/keyboard 等内部容器。
 
 ### 10.5 性能与渲染约束（滑动流畅性保证）
 
@@ -675,3 +680,30 @@ Doc/
 10. LVGL 与手机 Web 并发操作状态一致。
 
 未完成上述上板项目前，项目保持 code-only 状态，不标记为硬件验证完成。
+
+## 15. 2026-11-21 优化记录与踩坑
+
+### 15.1 UI 优化
+
+- **顶栏**：时钟居中并同时显示日期；WiFi 状态改为单图标 + 颜色梯度；移除 `WiFi:`/`RTC:OK` 文字和顶部页指示点。
+- **页指示器**：改为底部深色浮层（`_build_page_indicator`），`SCROLL_BEGIN` 显示，`SCROLL_END` 后 2 秒自动隐藏；激活点为白色，其余为 `C_MUTE`。
+- **滚动条**：`_hide_scrollbars` 递归设置 `scrollbar_mode=OFF`，仅隐藏不禁止滚动；构建末尾、每秒 tick、modal 创建三处覆盖，兼容 dropdown/keyboard 等内部容器。
+- **概览页**：移除喂食卡片与待机提示，仅保留「立即喂食」按钮；喂食中按钮显示「正在喂食」、变 `C_WARN` 并每秒闪烁，倒计时由底部状态药丸承担；移除按钮下独立倒计时和底部提示文字；TileView 加高至 288 px，首页采用 `SPACE_BETWEEN` 铺满。
+- **喂食按钮**：`_button` 新增 `font` 参数；按钮尺寸 156×84，字体 `song_20`；点击不再弹确认窗。
+- `domain/wifi.py` 快照新增 `rssi` 字段，供顶栏信号强度着色。
+
+### 15.2 时间修复
+
+- **NTP 纪元**：MicroPython ESP32 的 `time.gmtime/localtime/mktime` 以 2000-01-01 为纪元，而 NTP 换算为 1970 纪元 Unix 秒；`set_utc_seconds` 必须再减 `MP_EPOCH_OFFSET=946684800`，否则年份偏 +30。
+- **时区契约**：RTC 保存本地时间；NTP 路径手动 `+timezone*3600` 后用 `gmtime` 转本地写入 RTC，UI/快照直接 `localtime()` 读取，不重复偏移。
+- **mock RTC**：`MockDS3231` 不再在掉电后注入硬编码 `2026-11-20`；无效时保持 `time_valid=false`，等待 NTP 校准，避免复位后显示错误日期。
+
+### 15.3 踩坑与工具链
+
+- LVGL 9 绑定：显示/隐藏用 `remove_flag/add_flag(lv.obj.FLAG.HIDDEN)`，无 `clear_flag`；活动屏幕用 `lv.screen_active()`；子对象遍历用 `get_child_count/get_child`。
+- `scrollbar_mode=OFF` 仅隐藏滚动条；`remove_flag(SCROLLABLE)` 会禁止滚动，导致 dropdown/keyboard 等无法操作。
+- 验证工具：串口 COM39 打开即触发 POWERON 复位；`grab_web.py` 参数为 host 在前、prefix 在后；复位后需等待约 12 秒网络就绪再截图；`_raw_exec --no-reset` 后必须 `do_reset.py` 恢复主循环。
+- 性能约束：所有改动保持主循环约 50 Hz，喂食闪烁仅每 500 ms 切换一次 `bg_opa`，颜色/文字刷新均带缓存。
+- **部署工具链**：自写的 `_raw_upload_big.py` 在大文件（如 `controller.py` 17 KB）上偶发 chunk 重试三次仍失败，且失败后板子停在 raw REPL 或残留脏代码，污染后续 uploader 环境。**推荐改用 `mpremote`**，命令为 `mpremote connect COM39 cp <local> :<remote>`，自带稳定的文件传输和校验。批量部署脚本见 `_board_backup/deploy.ps1`，全部上传后可调用 `mpremote connect COM39 soft-reset` 或 `hard-reset`。
+- **I2C 总线锁定**：曾出现 `i2c.scan()` 只能扫到 HDC1080(0x40) 但读也 ENODEV，FT6336U(0x38) 和 DS3231(0x68) 完全无响应。根因是某个从设备（触摸或 RTC）处于总线锁定态（SDA 被持续拉低），导致整个 I²C1 总线瘫痪、所有设备通信失败。软 reset 无法解除（GPIO 可能被外设保持），**必须 DTR 硬 reset** 才能让 ESP32 GPIO 回到输入态，SDA/SCL 被外部上拉电阻恢复至高电平，总线才重新空闲。
+- **上传完整性校验**：`_raw_upload_big.py` 的失败不总是显式报错——`controller.py` 被截断到 11520/17355 字节却仍留在板上，导致模块导入时语法错误。部署后务必运行 `_board_backup/verify_deploy.py` 逐个对比本地与板子的文件大小和 CRC，确认全部匹配才算成功。
